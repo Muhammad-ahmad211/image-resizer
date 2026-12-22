@@ -12,7 +12,7 @@ import type { ToolId } from "@/lib/types";
 export function ToolApp() {
   const { toast, notify } = useToast();
   const tool = useImageTool(notify);
-  const { state, openFiles, loadSample, pickKeyAt } = tool;
+  const { state, source, openFiles, loadSample, pickKeyAt } = tool;
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   /** Tool chosen from a landing-screen card, applied once an image loads. */
@@ -34,9 +34,9 @@ export function ToolApp() {
 
   /* The ad rails collapse once there is an image to work on. */
   useEffect(() => {
-    document.body.classList.toggle("has-image", Boolean(state.source));
+    document.body.classList.toggle("has-image", Boolean(source));
     return () => document.body.classList.remove("has-image");
-  }, [state.source]);
+  }, [source]);
 
   /* ---- Drag & drop anywhere on the page ---- */
   useEffect(() => {
@@ -79,20 +79,18 @@ export function ToolApp() {
     };
   }, [receive]);
 
-  /* ---- Paste an image from the clipboard ---- */
+  /* ---- Paste images from the clipboard ---- */
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       const items = e.clipboardData?.items;
       if (!items) return;
-      for (const item of Array.from(items)) {
-        if (item.type?.startsWith("image/")) {
-          const file = item.getAsFile();
-          if (file) {
-            e.preventDefault();
-            receive([file]);
-          }
-          return;
-        }
+      const files = Array.from(items)
+        .filter((item) => item.type?.startsWith("image/"))
+        .map((item) => item.getAsFile())
+        .filter((file): file is File => Boolean(file));
+      if (files.length) {
+        e.preventDefault();
+        receive(files);
       }
     };
 
@@ -102,17 +100,17 @@ export function ToolApp() {
 
   return (
     <>
-      {state.source ? (
+      {source ? (
         <section className="workspace">
           <Stage
-            source={state.source}
+            source={source}
             previewUrl={tool.output?.url ?? null}
             target={tool.target}
             busy={tool.busy}
             picking={state.tool === "removebg" && state.bg.keyMode === "pick"}
             onPick={pickKeyAt}
           />
-          <Panel tool={tool} onReplace={openPicker} />
+          <Panel tool={tool} onAdd={() => openPicker()} />
         </section>
       ) : (
         <Dropzone onBrowse={openPicker} onSample={loadSample} />
@@ -120,7 +118,7 @@ export function ToolApp() {
 
       {dragging && (
         <div className="drag-overlay">
-          <div>Drop to load</div>
+          <div>{source ? "Drop to add images" : "Drop images to load"}</div>
         </div>
       )}
 
@@ -130,6 +128,7 @@ export function ToolApp() {
         ref={fileInputRef}
         type="file"
         accept="image/*"
+        multiple
         hidden
         onChange={(e) => {
           receive(e.target.files);

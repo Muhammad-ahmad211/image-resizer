@@ -12,6 +12,7 @@ import * as Engine from "@/lib/engine";
 import * as Upscale from "@/lib/upscale";
 import { outputFilename } from "@/lib/filename";
 import { PRESETS } from "@/lib/presets";
+import { createZip, type ZipEntry } from "@/lib/zip";
 import type {
   BgRemoveOptions,
   Dimensions,
@@ -47,8 +48,24 @@ const BG_DEFAULTS: BgState = {
   fill: "transparent",
 };
 
+/** How many images can be resized together. */
+export const MAX_IMAGES = 20;
+
+/**
+ * Which typed value drives the batch size.
+ * none   – nothing typed yet: every image keeps its own size
+ * width  – aspect locked, every image gets this width
+ * height – aspect locked, every image gets this height
+ * box    – exact width × height for every image (preset, or lock off)
+ */
+type Anchor = "none" | "width" | "height" | "box";
+
 interface State {
-  source: SourceImage | null;
+  /** Every loaded image; the settings apply to all of them. */
+  sources: SourceImage[];
+  /** Index of the image shown in the preview. */
+  active: number;
+  anchor: Anchor;
   tool: ToolId;
   mode: ResizeMode;
   width: number;
@@ -65,7 +82,9 @@ interface State {
 }
 
 const INITIAL: State = {
-  source: null,
+  sources: [],
+  active: 0,
+  anchor: "none",
   tool: "resize",
   mode: "dimensions",
   width: 0,
@@ -81,7 +100,9 @@ const INITIAL: State = {
 };
 
 type Action =
-  | { type: "load"; source: SourceImage; tool?: ToolId | null }
+  | { type: "add"; sources: SourceImage[]; tool?: ToolId | null }
+  | { type: "remove"; index: number }
+  | { type: "select"; index: number }
   | { type: "clear" }
   | { type: "reset" }
   | { type: "tool"; tool: ToolId }
@@ -110,46 +131,128 @@ function enforceFormat(state: State): State {
   return state;
 }
 
+function activeSource(state: State): SourceImage | null {
+  return state.sources[state.active] ?? null;
+}
+
+/**
+ * Keep the width/height fields describing the active image: with the aspect
+ * locked, the value that was not typed follows that image's proportions.
+ */
+function syncDims(state: State): State {
+  const img = activeSource(state);
+  if (!img) return state;
+  switch (state.anchor) {
+    case "none":
+      return { ...state, width: img.width, height: img.height };
+    case "width":
+      return {
+        ...state,
+        height: Math.max(1, Math.round((state.width * img.height) / img.width)),
+      };
+    case "height":
+      return {
+        ...state,
+        width: Math.max(1, Math.round((state.height * img.width) / img.height)),
+      };
+    default:
+      return state;
+  }
+}
+
+/** The settings that decide an image's output size. */
+type SizeSettings = Pick<
+  State,
+  "tool" | "mode" | "percent" | "width" | "height" | "anchor" | "lockAspect" | "up"
+>;
+
+/** The output size for one image under the current (shared) settings. */
+function targetFor(state: SizeSettings, img: Dimensions): Dimensions {
+  if (state.tool === "upscale") {
+    return {
+      width: Math.round(img.width * state.up.scale),
+      height: Math.round(img.height * state.up.scale),
+    };
+  }
+  if (state.tool === "removebg") return { width: img.width, height: img.height };
+  if (state.mode === "percent") {
+    return Engine.computeTarget({ ...state, mode: "percent" }, img);
+  }
+  // Dimensions and Presets.
+  if (state.anchor === "none") return { width: img.width, height: img.height };
+  if (state.lockAspect && state.anchor === "width") {
+    return {
+      width: state.width,
+      height: Math.max(1, Math.round((state.width * img.height) / img.width)),
+    };
+  }
+  if (state.lockAspect && state.anchor === "height") {
+    return {
+      width: Math.max(1, Math.round((state.height * img.width) / img.height)),
+      height: state.height,
+    };
+  }
+  return { width: Math.max(1, state.width), height: Math.max(1, state.height) };
+}
+
 function reducer(state: State, action: Action): State {
   switch (action.type) {
-    case "load":
-      return enforceFormat({
-        ...INITIAL,
-        format: state.format,
-        quality: state.quality,
-        source: action.source,
-        tool: action.tool || "resize",
-        width: action.source.width,
-        height: action.source.height,
-        up: { ...UP_DEFAULTS },
-        bg: { ...BG_DEFAULTS },
+    case "add": {
+      if (!action.sources.length) return state;
+      if (!state.sources.length) {
+        return enforceFormat(
+          syncDims({
+            ...INITIAL,
+            format: state.format,
+            quality: state.quality,
+            sources: action.sources,
+            tool: action.tool || "resize",
+            up: { ...UP_DEFAULTS },
+            bg: { ...BG_DEFAULTS },
+          }),
+        );
+      }
+      // Adding to a batch keeps the settings and shows the first new image.
+      return syncDims({
+        ...state,
+        sources: [...state.sources, ...action.sources],
+        active: state.sources.length,
       });
+    }
+
+    case "remove": {
+      const sources = state.sources.filter((_, i) => i !== action.index);
+      if (!sources.length) return { ...INITIAL, format: state.format, quality: state.quality };
+      let active = state.active;
+      if (action.index < active || active >= sources.length) active = Math.max(0, active - 1);
+      return syncDims({ ...state, sources, active });
+    }
+
+    case "select":
+      if (!state.sources[action.index]) return state;
+      return syncDims({ ...state, active: action.index });
 
     case "clear":
       return { ...INITIAL, format: state.format, quality: state.quality };
 
     case "reset":
-      if (!state.source) return state;
-      return {
+      if (!state.sources.length) return state;
+      return syncDims({
         ...INITIAL,
-        source: state.source,
-        width: state.source.width,
-        height: state.source.height,
+        sources: state.sources,
+        active: state.active,
         up: { ...UP_DEFAULTS },
         bg: { ...BG_DEFAULTS },
-      };
+      });
 
     case "tool":
       return enforceFormat({ ...state, tool: action.tool });
 
     case "mode": {
       // Entering Percent, seed the slider from the dimensions already set.
-      if (action.mode === "percent" && state.source) {
-        const percent = Engine.clamp(
-          Math.round((state.width / state.source.width) * 100),
-          1,
-          400,
-        );
+      const img = activeSource(state);
+      if (action.mode === "percent" && img) {
+        const percent = Engine.clamp(Math.round((state.width / img.width) * 100), 1, 400);
         return { ...state, mode: action.mode, percent };
       }
       return { ...state, mode: action.mode };
@@ -157,35 +260,48 @@ function reducer(state: State, action: Action): State {
 
     case "width": {
       const width = action.value;
+      const img = activeSource(state);
       const height =
-        state.lockAspect && state.source
-          ? Math.max(1, Math.round((width * state.source.height) / state.source.width))
+        state.lockAspect && img
+          ? Math.max(1, Math.round((width * img.height) / img.width))
           : state.height;
-      return { ...state, width, height, presetIndex: -1 };
+      return {
+        ...state,
+        width,
+        height,
+        presetIndex: -1,
+        anchor: state.lockAspect ? "width" : "box",
+      };
     }
 
     case "height": {
       const height = action.value;
+      const img = activeSource(state);
       const width =
-        state.lockAspect && state.source
-          ? Math.max(1, Math.round((height * state.source.width) / state.source.height))
+        state.lockAspect && img
+          ? Math.max(1, Math.round((height * img.width) / img.height))
           : state.width;
-      return { ...state, width, height, presetIndex: -1 };
+      return {
+        ...state,
+        width,
+        height,
+        presetIndex: -1,
+        anchor: state.lockAspect ? "height" : "box",
+      };
     }
 
     case "toggleLock": {
       const lockAspect = !state.lockAspect;
-      if (lockAspect && state.source) {
+      const img = activeSource(state);
+      if (lockAspect && img) {
         return {
           ...state,
           lockAspect,
-          height: Math.max(
-            1,
-            Math.round((state.width * state.source.height) / state.source.width),
-          ),
+          anchor: state.anchor === "none" ? "none" : "width",
+          height: Math.max(1, Math.round((state.width * img.height) / img.width)),
         };
       }
-      return { ...state, lockAspect };
+      return { ...state, lockAspect, anchor: state.anchor === "none" ? "none" : "box" };
     }
 
     case "percent":
@@ -194,7 +310,13 @@ function reducer(state: State, action: Action): State {
     case "preset": {
       const preset = PRESETS[action.index];
       if (!preset) return state;
-      return { ...state, presetIndex: action.index, width: preset.w, height: preset.h };
+      return {
+        ...state,
+        presetIndex: action.index,
+        width: preset.w,
+        height: preset.h,
+        anchor: "box",
+      };
     }
 
     case "fit":
@@ -225,33 +347,75 @@ export interface Output {
   blob: Blob;
   url: string;
   target: Dimensions;
+  /** The image this result was rendered from. */
+  source: SourceImage;
+}
+
+export interface BatchProgress {
+  done: number;
+  total: number;
+}
+
+/** Resize one image to `target` with the current fit and format settings. */
+function renderResize(
+  source: SourceImage,
+  target: Dimensions,
+  fit: FitMode,
+  format: OutputFormat,
+): HTMLCanvasElement {
+  const differ = Engine.aspectsDiffer(target.width, target.height, source.width, source.height);
+  return Engine.render(
+    source,
+    target.width,
+    target.height,
+    differ ? fit : "stretch",
+    format === "image/jpeg" ? "#ffffff" : null,
+  );
+}
+
+function saveBlob(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  // Give the download a moment to start before the URL goes away.
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 export function useImageTool(notify: (message: string) => void) {
   const [state, dispatch] = useReducer(reducer, INITIAL);
-  const [output, setOutput] = useState<Output | null>(null);
+  const [latestOutput, setOutput] = useState<Output | null>(null);
   const [busy, setBusy] = useState(false);
+  const [batch, setBatch] = useState<BatchProgress | null>(null);
   /** Key colour the auto-detector settled on, for the swatch. */
-  const [detectedKey, setDetectedKey] = useState<Rgb | null>(null);
+  const [detected, setDetected] = useState<{ source: SourceImage; key: Rgb } | null>(null);
 
   const runIdRef = useRef(0);
   const outputUrlRef = useRef<string | null>(null);
-  const prevSourceRef = useRef<SourceImage | null>(null);
+  const prevSourcesRef = useRef<SourceImage[]>([]);
+  /** Count of images loaded so far, read when more files arrive. */
+  const countRef = useRef(0);
   /* Held in a ref so an unstable `notify` never restarts the render pipeline. */
   const notifyRef = useRef(notify);
   useEffect(() => {
     notifyRef.current = notify;
   }, [notify]);
 
+  const source = activeSource(state);
+
   /* ---- Object-URL hygiene ------------------------------- */
 
   useEffect(() => {
-    const prev = prevSourceRef.current;
-    if (prev && prev !== state.source) {
-      URL.revokeObjectURL(prev.url);
+    const kept = new Set(state.sources);
+    for (const prev of prevSourcesRef.current) {
+      if (!kept.has(prev)) URL.revokeObjectURL(prev.url);
     }
-    prevSourceRef.current = state.source;
-  }, [state.source]);
+    prevSourcesRef.current = state.sources;
+    countRef.current = state.sources.length;
+  }, [state.sources]);
 
   const publishOutput = useCallback((next: Output | null) => {
     if (outputUrlRef.current) URL.revokeObjectURL(outputUrlRef.current);
@@ -259,31 +423,54 @@ export function useImageTool(notify: (message: string) => void) {
     setOutput(next);
   }, []);
 
+  /* Results rendered for another image are hidden until the new one lands. */
+  const output = latestOutput && latestOutput.source === source ? latestOutput : null;
+  const detectedKey = detected && detected.source === source ? detected.key : null;
+
   /* ---- Loading ------------------------------------------ */
 
-  const loadSource = useCallback(
-    (source: SourceImage, tool?: ToolId | null) => {
-      publishOutput(null);
-      setDetectedKey(null);
-      dispatch({ type: "load", source, tool });
-    },
-    [publishOutput],
-  );
+  const addSources = useCallback((sources: SourceImage[], tool?: ToolId | null) => {
+    dispatch({ type: "add", sources, tool });
+  }, []);
 
   const openFiles = useCallback(
     (files: FileList | File[] | null, tool?: ToolId | null) => {
       if (!files || !files.length) return;
-      const list = Array.from(files);
-      const file = list.find((f) => f.type && f.type.startsWith("image/"));
-      if (!file) {
+      const images = Array.from(files).filter((f) => f.type && f.type.startsWith("image/"));
+      if (!images.length) {
         notifyRef.current("That doesn't look like an image.");
         return;
       }
-      Engine.loadFile(file)
-        .then((source) => loadSource(source, tool))
-        .catch((err: Error) => notifyRef.current(err.message));
+
+      const room = MAX_IMAGES - countRef.current;
+      if (room <= 0) {
+        notifyRef.current(`You can resize up to ${MAX_IMAGES} images at a time.`);
+        return;
+      }
+      const accepted = images.slice(0, room);
+      // Reserve the slots now so a second drop before decoding finishes
+      // cannot overshoot the limit.
+      countRef.current += accepted.length;
+
+      Promise.allSettled(accepted.map((file) => Engine.loadFile(file))).then((results) => {
+        const loaded: SourceImage[] = [];
+        let failed = 0;
+        for (const r of results) {
+          if (r.status === "fulfilled") loaded.push(r.value);
+          else failed++;
+        }
+        countRef.current -= failed;
+        addSources(loaded, tool);
+
+        const notes: string[] = [];
+        if (images.length > accepted.length) {
+          notes.push(`Only ${MAX_IMAGES} images at a time — ${images.length - accepted.length} skipped.`);
+        }
+        if (failed) notes.push(`${failed} file${failed > 1 ? "s" : ""} couldn't be opened.`);
+        if (notes.length) notifyRef.current(notes.join(" "));
+      });
     },
-    [loadSource],
+    [addSources],
   );
 
   const loadSample = useCallback(() => {
@@ -294,45 +481,52 @@ export function useImageTool(notify: (message: string) => void) {
         return;
       }
       Engine.loadBlob(blob, "rescale-sample.png")
-        .then((source) => loadSource(source))
+        .then((s) => addSources([s]))
         .catch((err: Error) => notifyRef.current(err.message));
     }, "image/png");
-  }, [loadSource]);
+  }, [addSources]);
 
   const clearSource = useCallback(() => {
     runIdRef.current++; // orphan any render in flight
     publishOutput(null);
-    setDetectedKey(null);
+    setDetected(null);
     setBusy(false);
     dispatch({ type: "clear" });
   }, [publishOutput]);
 
+  const removeImage = useCallback((index: number) => {
+    dispatch({ type: "remove", index });
+  }, []);
+
+  const selectImage = useCallback((index: number) => {
+    dispatch({ type: "select", index });
+  }, []);
+
   /* ---- Derived values ----------------------------------- */
 
-  const { source, tool, mode, width, height, percent, fit, format, quality, up, bg } = state;
+  const { sources, tool, mode, width, height, percent, fit, format, quality, up, bg } = state;
+  const { anchor, lockAspect } = state;
 
-  /** The size this tool is asking for, before any clamping. */
-  const target = useMemo<Dimensions | null>(() => {
-    if (!source) return null;
-    if (tool === "upscale") {
-      return {
-        width: Math.round(source.width * up.scale),
-        height: Math.round(source.height * up.scale),
-      };
-    }
-    if (tool === "removebg") {
-      return { width: source.width, height: source.height };
-    }
-    return Engine.computeTarget({ mode, percent, width, height }, source);
-  }, [source, tool, mode, percent, width, height, up.scale]);
+  /** The size the active image will be resized to. */
+  const target = useMemo<Dimensions | null>(
+    () =>
+      source
+        ? targetFor({ tool, mode, percent, width, height, anchor, lockAspect, up }, source)
+        : null,
+    [source, tool, mode, percent, width, height, anchor, lockAspect, up],
+  );
 
-  /** Fit controls only matter when the target changes the proportions. */
+  /** Fit controls matter when any image's proportions would change. */
   const showFit = useMemo(() => {
-    if (!source || !target || tool !== "resize") return false;
-    return Engine.aspectsDiffer(target.width, target.height, source.width, source.height);
-  }, [source, target, tool]);
+    if (tool !== "resize" || !sources.length) return false;
+    const s: SizeSettings = { tool, mode, percent, width, height, anchor, lockAspect, up };
+    return sources.some((img) => {
+      const t = targetFor(s, img);
+      return Engine.aspectsDiffer(t.width, t.height, img.width, img.height);
+    });
+  }, [sources, tool, mode, percent, width, height, anchor, lockAspect, up]);
 
-  /* ---- Render pipeline ---------------------------------- */
+  /* ---- Render pipeline (preview of the active image) ---- */
 
   useEffect(() => {
     if (!source || !target) return;
@@ -357,19 +551,7 @@ export function useImageTool(notify: (message: string) => void) {
             notifyRef.current("That target size is too large to render.");
             return;
           }
-          const differ = Engine.aspectsDiffer(
-            target.width,
-            target.height,
-            source.width,
-            source.height,
-          );
-          canvas = Engine.render(
-            source,
-            target.width,
-            target.height,
-            differ ? fit : "stretch",
-            format === "image/jpeg" ? "#ffffff" : null,
-          );
+          canvas = renderResize(source, target, fit, format);
         } else {
           if (tool === "upscale" && target.width * target.height > MAX_UPSCALE_PIXELS) {
             finish();
@@ -391,7 +573,7 @@ export function useImageTool(notify: (message: string) => void) {
           } else {
             const result = BgRemove.run(source, bg);
             canvas = result.canvas;
-            if (bg.keyMode === "auto") setDetectedKey(result.key);
+            if (bg.keyMode === "auto") setDetected({ source, key: result.key });
           }
         }
       } catch (err) {
@@ -404,7 +586,7 @@ export function useImageTool(notify: (message: string) => void) {
         const blob = await Engine.encode(canvas, format, quality);
         if (stale()) return;
 
-        publishOutput({ blob, url: URL.createObjectURL(blob), target });
+        publishOutput({ blob, url: URL.createObjectURL(blob), target, source });
 
         if (format === "image/webp" && blob.type !== "image/webp") {
           notifyRef.current(
@@ -431,21 +613,74 @@ export function useImageTool(notify: (message: string) => void) {
     (x: number, y: number) => {
       if (!source) return;
       const key = BgRemove.pickColor(source, x, y);
-      setDetectedKey(key);
+      setDetected({ source, key });
       dispatch({ type: "bg", patch: { key } });
     },
     [source],
   );
 
+  /** Download the previewed (active) image only. */
   const download = useCallback(() => {
     if (!output) return;
     const a = document.createElement("a");
     a.href = output.url;
-    a.download = filenameFor(state, output);
+    a.download = filenameFor(state, source, output.target, output.blob.type);
     document.body.appendChild(a);
     a.click();
     a.remove();
-  }, [output, state]);
+  }, [output, state, source]);
+
+  /** Resize every image with the current settings and save them as one ZIP. */
+  const downloadAll = useCallback(async () => {
+    if (batch) return;
+    const snapshot = state;
+    const list = snapshot.sources;
+    if (!list.length) return;
+    if (list.length === 1) {
+      download();
+      return;
+    }
+
+    setBatch({ done: 0, total: list.length });
+    const entries: ZipEntry[] = [];
+    const used = new Set<string>();
+    let skipped = 0;
+    let fellBack = false;
+
+    try {
+      for (let i = 0; i < list.length; i++) {
+        // Let the progress label paint between images.
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        const img = list[i];
+        const t = targetFor(snapshot, img);
+        if (t.width * t.height > MAX_RESIZE_PIXELS) {
+          skipped++;
+        } else {
+          const canvas = renderResize(img, t, snapshot.fit, snapshot.format);
+          const blob = await Engine.encode(canvas, snapshot.format, snapshot.quality);
+          if (blob.type !== snapshot.format) fellBack = true;
+          entries.push({ name: uniqueName(filenameFor(snapshot, img, t, blob.type), used), blob });
+        }
+        setBatch({ done: i + 1, total: list.length });
+      }
+
+      if (!entries.length) {
+        notifyRef.current("Those target sizes are too large to render.");
+        return;
+      }
+      const zip = await createZip(entries);
+      saveBlob(zip, `rescale-${entries.length}-images.zip`);
+
+      const notes: string[] = [];
+      if (skipped) notes.push(`${skipped} image${skipped > 1 ? "s were" : " was"} too large and skipped.`);
+      if (fellBack) notes.push("WebP isn't available here — some files were saved as PNG.");
+      notifyRef.current(notes.length ? notes.join(" ") : `Saved ${entries.length} images.`);
+    } catch (err) {
+      notifyRef.current(`Batch failed: ${(err as Error).message}`);
+    } finally {
+      setBatch(null);
+    }
+  }, [batch, state, download]);
 
   const copy = useCallback(async () => {
     if (!output) return;
@@ -466,8 +701,12 @@ export function useImageTool(notify: (message: string) => void) {
   return {
     state,
     dispatch,
+    /** The image shown in the preview. */
+    source,
     output,
     busy,
+    /** Progress of a "Download all" run, or null when idle. */
+    batch,
     target,
     showFit,
     needsAlpha: needsAlpha(state),
@@ -476,20 +715,33 @@ export function useImageTool(notify: (message: string) => void) {
     openFiles,
     loadSample,
     clearSource,
+    removeImage,
+    selectImage,
     pickKeyAt,
     download,
+    downloadAll,
     copy,
   };
 }
 
-function filenameFor(state: State, output: Output): string {
-  return outputFilename(
-    state.source?.name,
-    output.target,
-    state.tool,
-    output.blob.type || state.format,
-    state.up.scale,
-  );
+function filenameFor(
+  state: State,
+  source: SourceImage | null,
+  target: Dimensions,
+  type: string,
+): string {
+  return outputFilename(source?.name, target, state.tool, type || state.format, state.up.scale);
+}
+
+/** `photo.jpg`, then `photo-2.jpg`, `photo-3.jpg`… */
+function uniqueName(name: string, used: Set<string>): string {
+  let candidate = name;
+  const dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : "";
+  for (let n = 2; used.has(candidate.toLowerCase()); n++) candidate = `${stem}-${n}${ext}`;
+  used.add(candidate.toLowerCase());
+  return candidate;
 }
 
 /** Everything the panel components need, in one object. */

@@ -1,63 +1,57 @@
 "use client";
 
-import { DownloadIcon, ToolIcon } from "./Icons";
+import { DownloadIcon } from "./Icons";
+import { ImageStrip } from "./ImageStrip";
 import { Readout } from "./Readout";
 import { CutoutPanel } from "./panels/CutoutPanel";
 import { ResizePanel } from "./panels/ResizePanel";
 import { UpscalePanel } from "./panels/UpscalePanel";
-import type { ImageTool } from "@/hooks/useImageTool";
-import type { OutputFormat, ToolId } from "@/lib/types";
-
-const TOOLS: { id: ToolId; label: string }[] = [
-  { id: "resize", label: "Resize" },
-  { id: "upscale", label: "Upscale" },
-  { id: "removebg", label: "Cut out" },
-];
+import { MAX_IMAGES, type ImageTool } from "@/hooks/useImageTool";
+import type { OutputFormat } from "@/lib/types";
 
 interface PanelProps {
   tool: ImageTool;
-  onReplace: () => void;
+  onAdd: () => void;
 }
 
-export function Panel({ tool, onReplace }: PanelProps) {
-  const { state, dispatch, output, target, showFit, needsAlpha, keySwatch } = tool;
-  const source = state.source;
+export function Panel({ tool, onAdd }: PanelProps) {
+  const { state, dispatch, source, output, target, showFit, needsAlpha, keySwatch, batch } = tool;
   if (!source) return null;
+  const count = state.sources.length;
 
   return (
     <aside className="panel">
       <div className="panel-file">
-        <div className="pf-name" title={source.name}>
-          {source.name}
+        <div className="pf-name">
+          {count} image{count > 1 ? "s" : ""}{" "}
+          <span className="pf-limit">· max {MAX_IMAGES}</span>
         </div>
         <div className="pf-actions">
-          <button type="button" className="mini-btn" onClick={onReplace}>
-            Replace
+          <button type="button" className="mini-btn" onClick={onAdd} disabled={count >= MAX_IMAGES}>
+            Add
           </button>
           <button
             type="button"
             className="mini-btn mini-btn--danger"
             onClick={tool.clearSource}
           >
-            Remove
+            Clear all
           </button>
         </div>
       </div>
 
-      <div className="tool-nav" role="tablist" aria-label="Tool">
-        {TOOLS.map((entry) => (
-          <button
-            key={entry.id}
-            type="button"
-            role="tab"
-            aria-selected={state.tool === entry.id}
-            className={state.tool === entry.id ? "tool-btn is-active" : "tool-btn"}
-            onClick={() => dispatch({ type: "tool", tool: entry.id })}
-          >
-            <ToolIcon tool={entry.id} size={15} />
-            {entry.label}
-          </button>
-        ))}
+      <div className="strip-block">
+        <ImageStrip
+          sources={state.sources}
+          active={state.active}
+          onSelect={tool.selectImage}
+          onRemove={tool.removeImage}
+          onAdd={onAdd}
+        />
+        <p className="strip-caption" title={source.name}>
+          Previewing <b>{source.name}</b>
+          {count > 1 && " · settings apply to all images"}
+        </p>
       </div>
 
       {state.tool === "resize" && (
@@ -138,19 +132,43 @@ export function Panel({ tool, onReplace }: PanelProps) {
       <Readout source={source} target={target} blob={output?.blob ?? null} />
 
       <div className="panel-actions">
-        <button
-          type="button"
-          className="primary-btn"
-          disabled={!output}
-          onClick={tool.download}
-        >
-          <DownloadIcon />
-          Download
-        </button>
+        {count > 1 ? (
+          <>
+            <button
+              type="button"
+              className="primary-btn panel-actions-full"
+              disabled={Boolean(batch)}
+              onClick={tool.downloadAll}
+            >
+              <DownloadIcon />
+              {batch
+                ? `Resizing ${batch.done} / ${batch.total}…`
+                : `Download all ${count} (.zip)`}
+            </button>
+            <button
+              type="button"
+              className="secondary-btn"
+              disabled={!output}
+              onClick={tool.download}
+            >
+              Download this one
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="primary-btn"
+            disabled={!output}
+            onClick={tool.download}
+          >
+            <DownloadIcon />
+            Download
+          </button>
+        )}
         <button
           type="button"
           className="secondary-btn"
-          title="Copy image to clipboard"
+          title="Copy the previewed image to the clipboard"
           onClick={tool.copy}
         >
           Copy
