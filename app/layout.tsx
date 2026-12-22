@@ -1,3 +1,4 @@
+import { Analytics } from "@vercel/analytics/next";
 import type { Metadata, Viewport } from "next";
 import { Inter, Space_Grotesk } from "next/font/google";
 
@@ -10,6 +11,7 @@ import {
   SOCIAL_DESCRIPTION,
   faqJsonLd,
   webApplicationJsonLd,
+  webSiteJsonLd,
 } from "@/lib/site";
 
 import "./globals.css";
@@ -44,10 +46,7 @@ export const metadata: Metadata = {
     "max-snippet": -1,
   },
   formatDetection: { telephone: false },
-  icons: {
-    icon: [{ url: "/favicon.svg", type: "image/svg+xml" }],
-    apple: "/favicon.svg",
-  },
+  // Icons come from app/icon.svg and app/apple-icon.tsx.
   openGraph: {
     type: "website",
     siteName: SITE_NAME,
@@ -55,20 +54,13 @@ export const metadata: Metadata = {
     description: SOCIAL_DESCRIPTION,
     url: "/",
     locale: "en_US",
-    images: [
-      {
-        url: "/og-cover.png",
-        width: 1200,
-        height: 630,
-        alt: "Rescale — browser image resizer, upscaler and background remover",
-      },
-    ],
+    // The image comes from app/opengraph-image.tsx.
   },
   twitter: {
     card: "summary_large_image",
     title: SITE_TITLE,
     description: SOCIAL_DESCRIPTION,
-    images: ["/og-cover.png"],
+    // X falls back to og:image when twitter:image is absent.
   },
 };
 
@@ -93,6 +85,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <script dangerouslySetInnerHTML={{ __html: THEME_BOOTSTRAP }} />
         <script
           type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(webSiteJsonLd()) }}
+        />
+        <script
+          type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: JSON.stringify(webApplicationJsonLd()) }}
         />
         <script
@@ -103,6 +99,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body>
         <div className="grain" aria-hidden="true" />
         {children}
+        {/* Cookieless page-view counts; images are never sent anywhere. */}
+        <Analytics />
       </body>
     </html>
   );

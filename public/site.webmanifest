@@ -1,7 +1,7 @@
 {
-  "name": "Rescale — Image Resizer, Upscaler & Background Remover",
+  "name": "Rescale — Free Online Image Resizer",
   "short_name": "Rescale",
-  "description": "Resize, upscale and remove image backgrounds in your browser. Free, private, no uploads.",
+  "description": "Resize up to 20 images at once in your browser. Free, private, no uploads.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

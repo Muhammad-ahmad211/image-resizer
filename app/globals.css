@@ -940,6 +940,7 @@ input[type="range"]::-moz-range-thumb {
   gap: 10px;
 }
 .copy-wrap .steps li { padding-left: 4px; }
+.copy-wrap ul { margin: 0 0 12px; padding-left: 20px; }
 .copy-wrap strong { color: var(--ink); font-weight: 600; }
 .copy-wrap kbd {
   font-size: 11px;
