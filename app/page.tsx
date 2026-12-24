@@ -1,29 +1,13 @@
-import { BrandMark, ShieldIcon } from "@/components/Icons";
-import { ThemeToggle } from "@/components/ThemeToggle";
+import Link from "next/link";
+
+import { SiteHeader } from "@/components/SiteHeader";
 import { ToolApp } from "@/components/ToolApp";
 import { FAQ } from "@/lib/site";
 
 export default function Home() {
   return (
     <>
-      <header className="topbar" id="top">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            <BrandMark />
-          </span>
-          <span className="brand-text">
-            <b>Rescale</b>
-            <i>darkroom for the browser</i>
-          </span>
-        </div>
-        <div className="topbar-actions">
-          <span className="privacy-pill" title="Images never leave this device">
-            <ShieldIcon />
-            100% on-device
-          </span>
-          <ThemeToggle />
-        </div>
-      </header>
+      <SiteHeader />
 
       <div className="layout">
         {/* Ad rails appear at >=1240px and collapse once an image is loaded.
@@ -137,6 +121,7 @@ export default function Home() {
           <a href="#top">Tool</a>
           <a href="#how-to">How&nbsp;to</a>
           <a href="#faq">FAQ</a>
+          <Link href="/blog">Blog</Link>
           <a href="#about">About</a>
         </nav>
         <p className="footer-note">

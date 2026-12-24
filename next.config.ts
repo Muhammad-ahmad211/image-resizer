@@ -2,10 +2,11 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
-  // The whole tool is client-side canvas work, so there is nothing to
-  // revalidate and no server runtime needed — this exports fine statically.
-  // Uncomment to emit a plain static site into ./out:
-  // output: "export",
+  // Blog posts are read from disk when a scheduled post is first rendered,
+  // so ship the Markdown with every server function.
+  outputFileTracingIncludes: {
+    "/*": ["./content/blog/**/*.md"],
+  },
 };
 
 export default nextConfig;
